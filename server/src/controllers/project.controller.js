@@ -32,22 +32,29 @@ export const getProjects = catchAsync(async (req, res) => {
     .populate('members.userId', 'name email avatar')
     .sort({ updatedAt: -1 });
 
-  // Add task stats per project
-  const projectsWithStats = await Promise.all(
-    projects.map(async (project) => {
-      const taskCounts = await Task.aggregate([
-        { $match: { projectId: project._id } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]);
-      const stats = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
-      taskCounts.forEach((tc) => {
-        stats[tc._id] = tc.count;
-        stats.total += tc.count;
-      });
-      stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
-      return { ...project.toObject(), stats };
-    })
-  );
+  // Add task stats per project - Optimized to avoid N+1 query problem
+  const projectIds = projects.map((p) => p._id);
+  const allTaskCounts = await Task.aggregate([
+    { $match: { projectId: { $in: projectIds } } },
+    { $group: { _id: { projectId: '$projectId', status: '$status' }, count: { $sum: 1 } } },
+  ]);
+
+  const statsMap = {};
+  allTaskCounts.forEach((tc) => {
+    const { projectId, status } = tc._id;
+    const pid = projectId.toString();
+    if (!statsMap[pid]) {
+      statsMap[pid] = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+    }
+    statsMap[pid][status] = tc.count;
+    statsMap[pid].total += tc.count;
+  });
+
+  const projectsWithStats = projects.map((project) => {
+    const stats = statsMap[project._id.toString()] || { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+    stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
+    return { ...project.toObject(), stats };
+  });
 
   res.json({ success: true, data: { projects: projectsWithStats } });
 });
