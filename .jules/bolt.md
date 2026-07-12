@@ -1,0 +1,3 @@
+## 2026-07-12 - Optimize Project Stats with Batch Aggregation
+**Learning:** The N+1 query pattern was identified in the project listing controller, where a separate MongoDB aggregation was performed for each project to calculate task statistics. Even when using `Promise.all`, this can lead to connection pool exhaustion and increased latency due to multiple database roundtrips.
+**Action:** Use a single batch aggregation with `$match: { projectId: { $in: projectIds } }` and `$group: { _id: { projectId: '$projectId', status: '$status' } }` to fetch all necessary data in one query, then map it back in memory.
