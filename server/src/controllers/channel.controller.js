@@ -14,15 +14,40 @@ export const getChannels = catchAsync(async (req, res) => {
     .populate('memberIds', 'name email avatar')
     .sort({ lastMessageAt: -1, createdAt: -1 });
 
-  // Get last message and unread count for each channel
-  const channelsWithMeta = await Promise.all(
-    channels.map(async (channel) => {
-      const lastMessage = await Message.findOne({ channelId: channel._id })
-        .populate('senderId', 'name avatar')
-        .sort({ createdAt: -1 });
-      return { ...channel.toObject(), lastMessage };
-    })
-  );
+  if (channels.length === 0) {
+    return res.json({ success: true, data: { channels: [] } });
+  }
+
+  const channelIds = channels.map((c) => c._id);
+
+  // Optimized: Fetch latest messages for all channels in one query to avoid N+1 problem
+  const lastMessages = await Message.aggregate([
+    { $match: { channelId: { $in: channelIds } } },
+    { $sort: { createdAt: -1 } },
+    {
+      $group: {
+        _id: '$channelId',
+        lastMessage: { $first: '$$ROOT' },
+      },
+    },
+  ]);
+
+  // Populate sender info for the latest messages
+  await Message.populate(lastMessages, {
+    path: 'lastMessage.senderId',
+    model: 'User',
+    select: 'name avatar',
+  });
+
+  const lastMessagesMap = lastMessages.reduce((acc, curr) => {
+    acc[curr._id.toString()] = curr.lastMessage;
+    return acc;
+  }, {});
+
+  const channelsWithMeta = channels.map((channel) => ({
+    ...channel.toObject(),
+    lastMessage: lastMessagesMap[channel._id.toString()] || null,
+  }));
 
   res.json({ success: true, data: { channels: channelsWithMeta } });
 });
