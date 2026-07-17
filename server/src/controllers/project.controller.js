@@ -32,22 +32,31 @@ export const getProjects = catchAsync(async (req, res) => {
     .populate('members.userId', 'name email avatar')
     .sort({ updatedAt: -1 });
 
-  // Add task stats per project
-  const projectsWithStats = await Promise.all(
-    projects.map(async (project) => {
-      const taskCounts = await Task.aggregate([
-        { $match: { projectId: project._id } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]);
-      const stats = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
-      taskCounts.forEach((tc) => {
-        stats[tc._id] = tc.count;
-        stats.total += tc.count;
-      });
-      stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
-      return { ...project.toObject(), stats };
-    })
-  );
+  // Optimizing N+1 task stats aggregation: Batch aggregate all task counts for all projects in a single query
+  const projectIds = projects.map((p) => p._id);
+  const taskCountsGrouped = await Task.aggregate([
+    { $match: { projectId: { $in: projectIds } } },
+    { $group: { _id: { projectId: '$projectId', status: '$status' }, count: { $sum: 1 } } },
+  ]);
+
+  // Construct lookup map for performance: O(N) instead of N+1 database queries
+  const statsMap = {};
+  taskCountsGrouped.forEach((tc) => {
+    const pId = tc._id.projectId.toString();
+    const status = tc._id.status;
+    if (!statsMap[pId]) {
+      statsMap[pId] = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+    }
+    statsMap[pId][status] = tc.count;
+    statsMap[pId].total += tc.count;
+  });
+
+  const projectsWithStats = projects.map((project) => {
+    const pId = project._id.toString();
+    const stats = statsMap[pId] || { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+    stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
+    return { ...project.toObject(), stats };
+  });
 
   res.json({ success: true, data: { projects: projectsWithStats } });
 });
