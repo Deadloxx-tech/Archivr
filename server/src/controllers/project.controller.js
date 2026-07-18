@@ -32,22 +32,37 @@ export const getProjects = catchAsync(async (req, res) => {
     .populate('members.userId', 'name email avatar')
     .sort({ updatedAt: -1 });
 
-  // Add task stats per project
-  const projectsWithStats = await Promise.all(
-    projects.map(async (project) => {
-      const taskCounts = await Task.aggregate([
-        { $match: { projectId: project._id } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]);
-      const stats = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
-      taskCounts.forEach((tc) => {
-        stats[tc._id] = tc.count;
-        stats.total += tc.count;
-      });
-      stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
-      return { ...project.toObject(), stats };
-    })
-  );
+  // OPTIMIZATION: Resolved N+1 query bottleneck by fetching task statistics for all projects
+  // in a single batched aggregation query, instead of looping Task.aggregate inside Promise.all.
+  const projectIds = projects.map((p) => p._id);
+  const taskCounts = await Task.aggregate([
+    { $match: { projectId: { $in: projectIds } } },
+    { $group: { _id: { projectId: '$projectId', status: '$status' }, count: { $sum: 1 } } },
+  ]);
+
+  // Map the aggregated task counts to their respective projects using an in-memory hash map.
+  const statsMap = {};
+  projectIds.forEach((id) => {
+    statsMap[id.toString()] = { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+  });
+
+  taskCounts.forEach((tc) => {
+    if (tc._id && tc._id.projectId) {
+      const pIdStr = tc._id.projectId.toString();
+      const status = tc._id.status;
+      const count = tc.count;
+      if (statsMap[pIdStr]) {
+        statsMap[pIdStr][status] = count;
+        statsMap[pIdStr].total += count;
+      }
+    }
+  });
+
+  const projectsWithStats = projects.map((project) => {
+    const stats = statsMap[project._id.toString()] || { total: 0, completed: 0, todo: 0, in_progress: 0, in_review: 0 };
+    stats.progress = stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0;
+    return { ...project.toObject(), stats };
+  });
 
   res.json({ success: true, data: { projects: projectsWithStats } });
 });
